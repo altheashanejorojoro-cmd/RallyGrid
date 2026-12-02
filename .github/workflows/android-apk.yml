@@ -1,0 +1,40 @@
+name: RallyGrid Firestore Check & APK Build
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+jobs:
+  verify-and-build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Verify Firestore files
+        run: |
+          test -f firebase.json
+          test -f firestore.rules
+          test -f firestore.test.js
+          node --check firestore.test.js
+          echo "Firestore config, rules, and test file syntax verified."
+
+      - name: Setup Java 17 for Android Gradle
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Grant execute permission to gradlew
+        run: chmod +x ./gradlew
+
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RallyGrid-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
