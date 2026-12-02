@@ -1,0 +1,6 @@
+{
+  "name": "Dona Court",
+  "description": "Offline-first and real-time Firestore pickleball court booking app for Dona Tereeze Events Place with automatic daytime and evening promo rates.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

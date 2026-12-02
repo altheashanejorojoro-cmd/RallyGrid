@@ -1,0 +1,142 @@
+{
+  "entities": {
+    "CourtSlot": {
+      "title": "CourtSlot",
+      "description": "Public real-time pickleball court hourly slot availability (no PII stored).",
+      "type": "object",
+      "properties": {
+        "courtId": {
+          "type": "string",
+          "enum": ["court_1", "court_2", "court_3"],
+          "description": "Identifier of the pickleball court."
+        },
+        "dateKey": {
+          "type": "string",
+          "description": "Booking date in YYYY-MM-DD format."
+        },
+        "hour": {
+          "type": "integer",
+          "description": "Start hour of the 1-hour block in 24h time (9..23)."
+        },
+        "bookingCode": {
+          "type": "string",
+          "description": "Short confirmation code (e.g. DT-4821)."
+        },
+        "lockHash": {
+          "type": "string",
+          "description": "SHA-256 lowercase hex digest of guestId:bookingId used to authorize cancellation."
+        },
+        "cancelProof": {
+          "type": "string",
+          "description": "Optional cancellation proof (guestId:bookingId) submitted only when cancelling."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["booked", "cancelled"],
+          "description": "Current slot reservation status."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the slot was created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the slot was last updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["courtId", "dateKey", "hour", "bookingCode", "lockHash", "status", "createdAt", "updatedAt"]
+    },
+    "Booking": {
+      "title": "Booking",
+      "description": "Private customer reservation with name, phone number, and pricing breakdown.",
+      "type": "object",
+      "properties": {
+        "guestId": {
+          "type": "string",
+          "description": "Opaque device guest UUID matching the parent path."
+        },
+        "bookingCode": {
+          "type": "string",
+          "description": "Short confirmation code (e.g. DT-4821)."
+        },
+        "courtId": {
+          "type": "string",
+          "enum": ["court_1", "court_2", "court_3"],
+          "description": "Booked court identifier."
+        },
+        "courtName": {
+          "type": "string",
+          "description": "Human-readable court name."
+        },
+        "dateKey": {
+          "type": "string",
+          "description": "Booking date in YYYY-MM-DD format."
+        },
+        "startHour": {
+          "type": "integer",
+          "description": "Start hour in 24h time (9..23)."
+        },
+        "durationHours": {
+          "type": "integer",
+          "description": "Number of consecutive hours reserved (1..15)."
+        },
+        "customerName": {
+          "type": "string",
+          "description": "Customer full name."
+        },
+        "customerPhone": {
+          "type": "string",
+          "description": "Customer contact phone number."
+        },
+        "playerCount": {
+          "type": "integer",
+          "description": "Number of players attending (1..16)."
+        },
+        "totalPhp": {
+          "type": "integer",
+          "description": "Total court fee in Philippine Pesos."
+        },
+        "depositPhp": {
+          "type": "integer",
+          "description": "Required 50% non-refundable reservation fee in Philippine Pesos."
+        },
+        "rateSummary": {
+          "type": "string",
+          "description": "Structured rate calculation summary (e.g. Evening 2-Hr Deal / Daytime Promo)."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["confirmed", "cancelled"],
+          "description": "Reservation status."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Optional customer notes or paddle rental request."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["guestId", "bookingCode", "courtId", "courtName", "dateKey", "startHour", "durationHours", "customerName", "customerPhone", "playerCount", "totalPhp", "depositPhp", "rateSummary", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/court_slots/{slotId}": {
+      "schema": { "$ref": "#/entities/CourtSlot" },
+      "description": "Public real-time court slot schedule without PII."
+    },
+    "/guests/{guestId}/bookings/{bookingId}": {
+      "schema": { "$ref": "#/entities/Booking" },
+      "description": "Guest-scoped private reservation records containing customer name and phone."
+    }
+  }
+}

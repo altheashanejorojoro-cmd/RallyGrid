@@ -1,0 +1,77 @@
+<resources>
+    <string name="app_name">Dona Court</string>
+    <string name="venue_name">Dona Tereeze Events Place</string>
+    <string name="venue_tagline">Play More. Pay Less!</string>
+    <string name="venue_location">Brgy. Matalatala, Mabitac, Laguna</string>
+    <string name="venue_hours">Open Daily • 9:00 AM – 12:00 MN</string>
+    <string name="promo_notice">Promo starts Oct 26, 2026 until further notice</string>
+    <string name="policy_deposit">Reservation Fee: At least 50%</string>
+    <string name="policy_non_refundable">Bookings are non-refundable</string>
+
+    <string name="nav_book">Book Court</string>
+    <string name="nav_bookings">My Passes</string>
+    <string name="nav_rates">Rates &amp; Info</string>
+
+    <string name="status_live_sync">Live Sync On</string>
+    <string name="status_offline_mode">Offline Mode • Saved Locally</string>
+    <string name="action_sync_now">Sync Now</string>
+    <string name="pending_sync_banner">%1$d reservation(s) queued to sync when online</string>
+
+    <string name="section_pick_date">1. Pick Date</string>
+    <string name="section_pick_court">2. Choose Your Court</string>
+    <string name="section_pick_hours">3. Select Time Slots</string>
+    <string name="section_player_info">4. Customer Information</string>
+    <string name="tap_hint_hours">Tap a start hour, then tap an end hour or quick duration</string>
+
+    <string name="badge_daytime">DAYTIME PROMO</string>
+    <string name="badge_evening">EVENING RATE</string>
+    <string name="badge_available">Open</string>
+    <string name="badge_booked">Booked</string>
+    <string name="badge_yours">Yours</string>
+    <string name="badge_selected">Selected</string>
+
+    <string name="cta_continue_booking">Review &amp; Book %1$s</string>
+    <string name="cta_enter_info_to_book">Enter Your Info &amp; Book %1$s</string>
+    <string name="cta_select_slots">Tap an open time slot above to get started</string>
+    <string name="cta_confirm_reservation">Lock In Court Reservation</string>
+    <string name="cta_submitting">Reserving Your Court…</string>
+
+    <string name="sheet_title_details">Confirm Your Reservation</string>
+    <string name="sheet_subtitle_no_signin">Required customer info — no Google sign-in needed.</string>
+    <string name="label_customer_name">Full Name *</string>
+    <string name="hint_customer_name">e.g. Juan Dela Cruz</string>
+    <string name="label_customer_phone">Mobile / Phone Number *</string>
+    <string name="hint_customer_phone">e.g. 0917 555 0123</string>
+    <string name="label_player_count">Number of Players *</string>
+    <string name="label_notes">Optional Notes (Paddles, Requests)</string>
+    <string name="hint_notes">e.g. Bringing 4 players, need 2 paddles</string>
+    <string name="label_policy_checkbox">I agree that at least 50%% reservation fee applies and bookings are non-refundable.</string>
+    <string name="error_invalid_name">Please enter at least 2 characters for your full name.</string>
+    <string name="error_invalid_phone">Please enter a valid mobile/phone number (at least 7 digits).</string>
+    <string name="error_policy_required">Please confirm the 50%% non-refundable booking policy.</string>
+
+    <string name="label_total_rate">Total Court Fee</string>
+    <string name="label_deposit_due">50% Reservation Fee</string>
+    <string name="label_balance_venue">Balance at Venue</string>
+    <string name="label_you_save">You save ₱%1$d!</string>
+
+    <string name="my_bookings_title">My Court Passes</string>
+    <string name="my_bookings_empty_title">No Court Passes Yet</string>
+    <string name="my_bookings_empty_subtitle">Pick an open pickleball court slot to lock in your game — works online or offline.</string>
+    <string name="cta_book_first_court">Book a Pickleball Court</string>
+    <string name="action_cancel_booking">Release Slot</string>
+    <string name="dialog_cancel_title">Release Court Reservation?</string>
+    <string name="dialog_cancel_message">This will release %1$s (%2$s) back to open availability. Note: per venue policy, reservation fees are non-refundable.</string>
+    <string name="action_keep_booking">Keep Pass</string>
+    <string name="action_confirm_cancel">Release Slot</string>
+
+    <string name="rates_title">Pickleball Court Rates</string>
+    <string name="rates_subtitle">Play More. Pay Less! Automatic promo pricing on every booking.</string>
+    <string name="action_view_poster">Tap Poster to Enlarge</string>
+    <string name="action_close">Close</string>
+
+    <string name="sync_badge_synced">Synced Live</string>
+    <string name="sync_badge_pending">Pending Sync</string>
+    <string name="sync_badge_conflict">Slot Conflict</string>
+    <string name="sync_badge_cancelled">Cancelled</string>
+</resources>
