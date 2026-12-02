@@ -1,0 +1,65 @@
+name: RallyGrid Check
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Check core files exist
+        run: |
+          if [ ! -f "index.html" ] && [ ! -f "package.json" ]; then
+            echo "Warning: No index.html or package.json found at repo root yet."
+          fi
+          ls -la
+
+      - name: Validate JSON files
+        run: |
+          python3 -c '
+          import glob, json, sys
+          files = glob.glob("**/*.json", recursive=True)
+          files = [f for f in files if "node_modules" not in f and ".git" not in f]
+          for path in files:
+              with open(path, "r", encoding="utf-8") as fh:
+                  json.load(fh)
+              print("Valid JSON:", path)
+          '
+
+      - name: Setup Node.js (if package.json exists)
+        if: hashFiles('package.json') != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Check JS syntax and run build/tests if configured
+        run: |
+          if command -v node >/dev/null 2>&1; then
+            while IFS= read -r -d "" jsfile; do
+              node --check "$jsfile" && echo "Syntax OK: $jsfile"
+            done < <(find . -name "*.js" -not -path "*/node_modules/*" -not -path "*/.git/*" -print0)
+          fi
+
+          if [ -f "package.json" ]; then
+            if [ -f "package-lock.json" ]; then
+              npm ci
+            else
+              npm install
+            fi
+            if node -e 'const p=require("./package.json"); process.exit(p.scripts && p.scripts.lint ? 0 : 1)'; then
+              npm run lint
+            fi
+            if node -e 'const p=require("./package.json"); process.exit(p.scripts && p.scripts.test ? 0 : 1)'; then
+              npm test -- --watchAll=false 2>/dev/null || npm test
+            fi
+            if node -e 'const p=require("./package.json"); process.exit(p.scripts && p.scripts.build ? 0 : 1)'; then
+              npm run build
+            fi
+          fi
