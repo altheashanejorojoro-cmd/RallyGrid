@@ -240,10 +240,11 @@ fun DonaCourtApp() {
     val checkoutBreakdown = state.rateBreakdown
     if (state.isCheckoutSheetOpen && checkoutBreakdown != null) {
         val court = PickleballCatalog.getCourtById(state.selectedCourtId)
-        val day = state.days.firstOrNull { it.dateKey == state.selectedDateKey } ?: state.days.first()
+        val day = state.days.firstOrNull { it.dateKey == state.selectedDateKey } ?: state.days.firstOrNull()
+        val dateLabel = if (day != null) "${day.friendlyLabel} (${day.dateKey})" else state.selectedDateKey
         ReservationCheckoutSheet(
             courtName = court.name,
-            dateLabel = "${day.friendlyLabel} (${day.dateKey})",
+            dateLabel = dateLabel,
             breakdown = checkoutBreakdown,
             customerName = state.customerName,
             customerPhone = state.customerPhone,

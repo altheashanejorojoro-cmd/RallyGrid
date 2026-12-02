@@ -117,6 +117,27 @@ fun BookCourtScreen(
                 )
             }
 
+            if (!state.cloudSyncWarning.isNullOrBlank()) {
+                item {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, PickleballYellow),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .testTag("cloud_sync_warning_banner")
+                    ) {
+                        Text(
+                            text = state.cloudSyncWarning,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                        )
+                    }
+                }
+            }
+
             if (state.confirmationBanner != null) {
                 item {
                     ConfirmationSuccessCard(

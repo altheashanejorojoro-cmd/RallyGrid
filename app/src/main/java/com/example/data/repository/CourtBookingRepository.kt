@@ -2,7 +2,6 @@ package com.example.data.repository
 
 import android.content.Context
 import android.util.Log
-import com.example.R
 import com.example.data.local.BookingEntity
 import com.example.data.local.CachedSlotEntity
 import com.example.data.local.GuestPreferences
@@ -15,6 +14,8 @@ import com.example.data.model.CourtSlotDoc
 import com.example.data.model.OperationType
 import com.example.data.model.PickleballCatalog
 import com.example.data.model.handleFirestoreError
+import com.example.data.remote.FirestoreInitResult
+import com.example.data.remote.SafeFirestoreProvider
 import com.example.util.CryptoUtils
 import com.example.util.NetworkMonitor
 import com.google.firebase.firestore.DocumentSnapshot
@@ -46,85 +47,125 @@ data class SyncSummary(
 )
 
 class CourtBookingRepository(
-    private val db: FirebaseFirestore,
+    private val db: FirebaseFirestore?,
     private val dao: PickleballDao,
     private val guestPrefs: GuestPreferences,
-    private val networkMonitor: NetworkMonitor
+    private val networkMonitor: NetworkMonitor,
+    val cloudUnavailableReason: String? = null
 ) {
-    constructor(context: Context) : this(
-        db = FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        ),
-        dao = PickleballDatabase.getInstance(context.applicationContext).pickleballDao(),
-        guestPrefs = GuestPreferences(context.applicationContext),
-        networkMonitor = NetworkMonitor(context.applicationContext)
+    private constructor(
+        appContext: Context,
+        initResult: FirestoreInitResult
+    ) : this(
+        db = initResult.firestore,
+        dao = PickleballDatabase.getInstance(appContext).pickleballDao(),
+        guestPrefs = GuestPreferences(appContext),
+        networkMonitor = NetworkMonitor(appContext),
+        cloudUnavailableReason = initResult.errorMessage
     )
+
+    constructor(context: Context) : this(
+        appContext = context.applicationContext ?: context,
+        initResult = SafeFirestoreProvider.initialize(context.applicationContext ?: context)
+    )
+
+    val isCloudAvailable: Boolean
+        get() = db != null
 
     val isOnline: Flow<Boolean> = networkMonitor.isOnline
     val savedContact: Flow<SavedCustomerContact> = guestPrefs.savedContact
 
     fun observeBookedSlots(dateKey: String): Flow<List<CachedSlotEntity>> =
         dao.observeBookedSlotsForDate(dateKey)
+            .catch { error ->
+                Log.e(TAG, "Error observing cached slots for $dateKey", error)
+                emit(emptyList())
+            }
 
     fun observeMyBookings(): Flow<List<BookingEntity>> =
         dao.observeAllBookings()
+            .catch { error ->
+                Log.e(TAG, "Error observing local bookings", error)
+                emit(emptyList())
+            }
 
     /**
      * Real-time Firestore snapshot listener for public court availability on [dateKey].
      * Mirrors server state into Room while preserving any unsynced local offline reservations.
      */
     fun syncCourtSlotsRealtime(dateKey: String): Flow<Result<Unit>> = flow {
-        val guestId = guestPrefs.getOrCreateGuestId()
+        val firestore = db
+        if (firestore == null) {
+            emit(Result.failure(IllegalStateException(cloudUnavailableReason ?: "Firestore unavailable")))
+            return@flow
+        }
+
         val path = "court_slots"
-        db.collection(path)
-            .whereEqualTo("dateKey", dateKey)
-            .snapshots()
-            .map { querySnapshot ->
-                val docs = querySnapshot.toObjects(
-                    CourtSlotDoc::class.java,
-                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                )
-                val myBookings = dao.getPendingSyncBookings()
-                val myOwnedBookingHashes = myBookings.map {
-                    CryptoUtils.sha256Hex("${it.guestId}:${it.bookingId}")
-                }.toSet()
-
-                val bookedEntities = docs
-                    .filter { it.status == "booked" }
-                    .map { doc ->
-                        val slotId = doc.id.ifBlank {
-                            "${doc.courtId}_${doc.dateKey}_${doc.hour}"
+        var guestId: String? = null
+        try {
+            guestId = guestPrefs.getOrCreateGuestId()
+            firestore.collection(path)
+                .whereEqualTo("dateKey", dateKey)
+                .snapshots()
+                .map { querySnapshot ->
+                    val docs = querySnapshot.documents.mapNotNull { snap ->
+                        try {
+                            snap.toObject(
+                                CourtSlotDoc::class.java,
+                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                            )
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Skipping malformed court_slot document ${snap.id}", e)
+                            null
                         }
-                        CachedSlotEntity(
-                            slotId = slotId,
-                            courtId = doc.courtId,
-                            dateKey = doc.dateKey,
-                            hour = doc.hour.toInt(),
-                            bookingCode = doc.bookingCode,
-                            lockHash = doc.lockHash,
-                            status = doc.status,
-                            isOwnedByThisDevice = doc.lockHash in myOwnedBookingHashes,
-                            isPendingLocal = false,
-                            updatedAtMillis = doc.updatedAt?.toDate()?.time ?: System.currentTimeMillis()
-                        )
                     }
+                    val myBookings = dao.getPendingSyncBookings()
+                    val myOwnedBookingHashes = myBookings.map {
+                        CryptoUtils.sha256Hex("${it.guestId}:${it.bookingId}")
+                    }.toSet()
 
-                dao.clearSyncedSlotsForDate(dateKey)
-                if (bookedEntities.isNotEmpty()) {
-                    dao.upsertSlots(bookedEntities)
+                    val bookedEntities = docs
+                        .filter { it.status == "booked" }
+                        .map { doc ->
+                            val slotId = doc.id.ifBlank {
+                                "${doc.courtId}_${doc.dateKey}_${doc.hour}"
+                            }
+                            CachedSlotEntity(
+                                slotId = slotId,
+                                courtId = doc.courtId,
+                                dateKey = doc.dateKey,
+                                hour = doc.hour.toInt(),
+                                bookingCode = doc.bookingCode,
+                                lockHash = doc.lockHash,
+                                status = doc.status,
+                                isOwnedByThisDevice = doc.lockHash in myOwnedBookingHashes,
+                                isPendingLocal = false,
+                                updatedAtMillis = doc.updatedAt?.toDate()?.time ?: System.currentTimeMillis()
+                            )
+                        }
+
+                    dao.clearSyncedSlotsForDate(dateKey)
+                    if (bookedEntities.isNotEmpty()) {
+                        dao.upsertSlots(bookedEntities)
+                    }
+                    Result.success(Unit)
                 }
-                Result.success(Unit)
-            }
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                val rootError = firestoreError ?: error
-                handleFirestoreError(rootError, OperationType.LIST, path, guestId)
-                emit(Result.failure(rootError))
-            }
-            .collect { emit(it) }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val rootError = firestoreError ?: error
+                    handleFirestoreError(rootError, OperationType.LIST, path, guestId)
+                    emit(Result.failure(rootError))
+                }
+                .collect { emit(it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path, guestId)
+            emit(Result.failure(e))
+        }
     }
 
     /**
@@ -132,74 +173,96 @@ class CourtBookingRepository(
      * any local offline-queued bookings in Room.
      */
     fun syncMyBookingsRealtime(): Flow<Result<Unit>> = flow {
-        val guestId = guestPrefs.getOrCreateGuestId()
-        val path = "guests/$guestId/bookings"
-        db.collection("guests")
-            .document(guestId)
-            .collection("bookings")
-            .snapshots()
-            .map { querySnapshot ->
-                val remoteDocs = querySnapshot.toObjects(
-                    BookingDoc::class.java,
-                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                )
-                val toUpsert = mutableListOf<BookingEntity>()
-                for (doc in remoteDocs) {
-                    val bookingId = doc.id
-                    if (bookingId.isBlank()) continue
-                    val existingLocal = dao.getBookingById(bookingId)
-                    // Never overwrite unsynced local mutations
-                    if (existingLocal != null &&
-                        (existingLocal.syncStatus == SyncStatus.PENDING_SYNC.name ||
-                            existingLocal.syncStatus == SyncStatus.CANCELLED_PENDING_SYNC.name)
-                    ) {
-                        continue
+        val firestore = db
+        if (firestore == null) {
+            emit(Result.failure(IllegalStateException(cloudUnavailableReason ?: "Firestore unavailable")))
+            return@flow
+        }
+
+        var guestId = "unknown_guest"
+        var path = "guests/unknown_guest/bookings"
+        try {
+            guestId = guestPrefs.getOrCreateGuestId()
+            path = "guests/$guestId/bookings"
+            firestore.collection("guests")
+                .document(guestId)
+                .collection("bookings")
+                .snapshots()
+                .map { querySnapshot ->
+                    val remoteDocs = querySnapshot.documents.mapNotNull { snap ->
+                        try {
+                            snap.toObject(
+                                BookingDoc::class.java,
+                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                            )
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Skipping malformed booking document ${snap.id}", e)
+                            null
+                        }
                     }
-                    val syncStatus = if (doc.status == "cancelled") {
-                        SyncStatus.CANCELLED.name
-                    } else {
-                        SyncStatus.SYNCED.name
-                    }
-                    toUpsert.add(
-                        BookingEntity(
-                            bookingId = bookingId,
-                            guestId = doc.guestId,
-                            bookingCode = doc.bookingCode,
-                            courtId = doc.courtId,
-                            courtName = doc.courtName,
-                            dateKey = doc.dateKey,
-                            startHour = doc.startHour.toInt(),
-                            durationHours = doc.durationHours.toInt(),
-                            customerName = doc.customerName,
-                            customerPhone = doc.customerPhone,
-                            playerCount = doc.playerCount.toInt().coerceIn(1, 16),
-                            totalPhp = doc.totalPhp.toInt(),
-                            depositPhp = doc.depositPhp.toInt(),
-                            rateSummary = doc.rateSummary,
-                            notes = doc.notes,
-                            status = doc.status,
-                            syncStatus = syncStatus,
-                            errorNote = null,
-                            createdAtMillis = doc.createdAt?.toDate()?.time ?: System.currentTimeMillis(),
-                            updatedAtMillis = doc.updatedAt?.toDate()?.time ?: System.currentTimeMillis()
+                    val toUpsert = mutableListOf<BookingEntity>()
+                    for (doc in remoteDocs) {
+                        val bookingId = doc.id
+                        if (bookingId.isBlank()) continue
+                        val existingLocal = dao.getBookingById(bookingId)
+                        // Never overwrite unsynced local mutations
+                        if (existingLocal != null &&
+                            (existingLocal.syncStatus == SyncStatus.PENDING_SYNC.name ||
+                                existingLocal.syncStatus == SyncStatus.CANCELLED_PENDING_SYNC.name)
+                        ) {
+                            continue
+                        }
+                        val syncStatus = if (doc.status == "cancelled") {
+                            SyncStatus.CANCELLED.name
+                        } else {
+                            SyncStatus.SYNCED.name
+                        }
+                        toUpsert.add(
+                            BookingEntity(
+                                bookingId = bookingId,
+                                guestId = doc.guestId,
+                                bookingCode = doc.bookingCode,
+                                courtId = doc.courtId,
+                                courtName = doc.courtName,
+                                dateKey = doc.dateKey,
+                                startHour = doc.startHour.toInt(),
+                                durationHours = doc.durationHours.toInt(),
+                                customerName = doc.customerName,
+                                customerPhone = doc.customerPhone,
+                                playerCount = doc.playerCount.toInt().coerceIn(1, 16),
+                                totalPhp = doc.totalPhp.toInt(),
+                                depositPhp = doc.depositPhp.toInt(),
+                                rateSummary = doc.rateSummary,
+                                notes = doc.notes,
+                                status = doc.status,
+                                syncStatus = syncStatus,
+                                errorNote = null,
+                                createdAtMillis = doc.createdAt?.toDate()?.time ?: System.currentTimeMillis(),
+                                updatedAtMillis = doc.updatedAt?.toDate()?.time ?: System.currentTimeMillis()
+                            )
                         )
-                    )
+                    }
+                    if (toUpsert.isNotEmpty()) {
+                        dao.upsertBookings(toUpsert)
+                    }
+                    Result.success(Unit)
                 }
-                if (toUpsert.isNotEmpty()) {
-                    dao.upsertBookings(toUpsert)
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val rootError = firestoreError ?: error
+                    handleFirestoreError(rootError, OperationType.LIST, path, guestId)
+                    emit(Result.failure(rootError))
                 }
-                Result.success(Unit)
-            }
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                val rootError = firestoreError ?: error
-                handleFirestoreError(rootError, OperationType.LIST, path, guestId)
-                emit(Result.failure(rootError))
-            }
-            .collect { emit(it) }
+                .collect { emit(it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path, guestId)
+            emit(Result.failure(e))
+        }
     }
 
     suspend fun createReservation(
@@ -234,142 +297,157 @@ class CourtBookingRepository(
         }
 
         val hours = (startHour until (startHour + durationHours)).toList()
-        val existingLocalConflicts = dao.getBookedSlotsInRange(courtId, dateKey, hours)
-        if (existingLocalConflicts.isNotEmpty()) {
-            return ReservationResult.SlotConflict(
-                "One or more selected hours are already reserved. Please refresh and choose another slot."
-            )
-        }
+        return try {
+            val existingLocalConflicts = dao.getBookedSlotsInRange(courtId, dateKey, hours)
+            if (existingLocalConflicts.isNotEmpty()) {
+                return ReservationResult.SlotConflict(
+                    "One or more selected hours are already reserved. Please refresh and choose another slot."
+                )
+            }
 
-        guestPrefs.saveCustomerContact(cleanName, cleanPhone)
-        val guestId = guestPrefs.getOrCreateGuestId()
-        val bookingId = "bk_${UUID.randomUUID().toString().replace("-", "").take(20)}"
-        val bookingCode = "DT-${Random.nextInt(1000, 9999)}"
-        val court = PickleballCatalog.getCourtById(courtId)
-        val pricing = PickleballCatalog.calculateRate(startHour, durationHours)
-        val nowMillis = System.currentTimeMillis()
-        val lockHash = CryptoUtils.sha256Hex("$guestId:$bookingId")
+            guestPrefs.saveCustomerContact(cleanName, cleanPhone)
+            val guestId = guestPrefs.getOrCreateGuestId()
+            val bookingId = "bk_${UUID.randomUUID().toString().replace("-", "").take(20)}"
+            val bookingCode = "DT-${Random.nextInt(1000, 9999)}"
+            val court = PickleballCatalog.getCourtById(courtId)
+            val pricing = PickleballCatalog.calculateRate(startHour, durationHours)
+            val nowMillis = System.currentTimeMillis()
+            val lockHash = CryptoUtils.sha256Hex("$guestId:$bookingId")
 
-        val booking = BookingEntity(
-            bookingId = bookingId,
-            guestId = guestId,
-            bookingCode = bookingCode,
-            courtId = court.id,
-            courtName = court.name,
-            dateKey = dateKey,
-            startHour = startHour,
-            durationHours = durationHours,
-            customerName = cleanName,
-            customerPhone = cleanPhone,
-            playerCount = playerCount,
-            totalPhp = pricing.totalPhp,
-            depositPhp = pricing.depositPhp,
-            rateSummary = pricing.rateSummary,
-            notes = cleanNotes,
-            status = "confirmed",
-            syncStatus = SyncStatus.PENDING_SYNC.name,
-            errorNote = null,
-            createdAtMillis = nowMillis,
-            updatedAtMillis = nowMillis
-        )
-
-        val localSlots = hours.map { hour ->
-            CachedSlotEntity(
-                slotId = "${court.id}_${dateKey}_$hour",
-                courtId = court.id,
-                dateKey = dateKey,
-                hour = hour,
+            val booking = BookingEntity(
+                bookingId = bookingId,
+                guestId = guestId,
                 bookingCode = bookingCode,
-                lockHash = lockHash,
-                status = "booked",
-                isOwnedByThisDevice = true,
-                isPendingLocal = true,
+                courtId = court.id,
+                courtName = court.name,
+                dateKey = dateKey,
+                startHour = startHour,
+                durationHours = durationHours,
+                customerName = cleanName,
+                customerPhone = cleanPhone,
+                playerCount = playerCount,
+                totalPhp = pricing.totalPhp,
+                depositPhp = pricing.depositPhp,
+                rateSummary = pricing.rateSummary,
+                notes = cleanNotes,
+                status = "confirmed",
+                syncStatus = SyncStatus.PENDING_SYNC.name,
+                errorNote = null,
+                createdAtMillis = nowMillis,
                 updatedAtMillis = nowMillis
             )
-        }
 
-        // Persist immediately in Room so the app is 100% functional offline
-        dao.upsertBooking(booking)
-        dao.upsertSlots(localSlots)
+            val localSlots = hours.map { hour ->
+                CachedSlotEntity(
+                    slotId = "${court.id}_${dateKey}_$hour",
+                    courtId = court.id,
+                    dateKey = dateKey,
+                    hour = hour,
+                    bookingCode = bookingCode,
+                    lockHash = lockHash,
+                    status = "booked",
+                    isOwnedByThisDevice = true,
+                    isPendingLocal = true,
+                    updatedAtMillis = nowMillis
+                )
+            }
 
-        if (!networkMonitor.checkCurrentConnectivity()) {
-            return ReservationResult.SavedOfflinePending(booking)
-        }
+            // Persist immediately in Room so the app is 100% functional offline
+            dao.upsertBooking(booking)
+            dao.upsertSlots(localSlots)
 
-        return when (val syncOutcome = pushBookingToFirestore(booking)) {
-            is PushOutcome.Success -> ReservationResult.SyncedOnline(
-                booking.copy(syncStatus = SyncStatus.SYNCED.name)
-            )
-            is PushOutcome.Conflict -> ReservationResult.SlotConflict(syncOutcome.message)
-            is PushOutcome.OfflineOrRetryable -> ReservationResult.SavedOfflinePending(booking)
+            if (db == null || !networkMonitor.checkCurrentConnectivity()) {
+                return ReservationResult.SavedOfflinePending(booking)
+            }
+
+            when (val syncOutcome = pushBookingToFirestore(booking)) {
+                is PushOutcome.Success -> ReservationResult.SyncedOnline(
+                    booking.copy(syncStatus = SyncStatus.SYNCED.name)
+                )
+                is PushOutcome.Conflict -> ReservationResult.SlotConflict(syncOutcome.message)
+                is PushOutcome.OfflineOrRetryable -> ReservationResult.SavedOfflinePending(booking)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Unexpected error creating reservation", e)
+            ReservationResult.ValidationError("Could not save reservation locally. Please try again.")
         }
     }
 
     suspend fun syncPendingReservations(): SyncSummary {
-        if (!networkMonitor.checkCurrentConnectivity()) {
-            val pending = dao.getPendingSyncBookings()
-            return SyncSummary(0, 0, pending.size)
-        }
+        return try {
+            val pendingList = dao.getPendingSyncBookings()
+            if (db == null || !networkMonitor.checkCurrentConnectivity()) {
+                return SyncSummary(0, 0, pendingList.size)
+            }
 
-        val pendingList = dao.getPendingSyncBookings()
-        var synced = 0
-        var conflicts = 0
-        var remaining = 0
+            var synced = 0
+            var conflicts = 0
+            var remaining = 0
 
-        for (item in pendingList) {
-            when (item.syncStatus) {
-                SyncStatus.PENDING_SYNC.name -> {
-                    when (pushBookingToFirestore(item)) {
-                        is PushOutcome.Success -> synced++
-                        is PushOutcome.Conflict -> conflicts++
-                        is PushOutcome.OfflineOrRetryable -> remaining++
+            for (item in pendingList) {
+                when (item.syncStatus) {
+                    SyncStatus.PENDING_SYNC.name -> {
+                        when (pushBookingToFirestore(item)) {
+                            is PushOutcome.Success -> synced++
+                            is PushOutcome.Conflict -> conflicts++
+                            is PushOutcome.OfflineOrRetryable -> remaining++
+                        }
                     }
-                }
-                SyncStatus.CANCELLED_PENDING_SYNC.name -> {
-                    if (pushCancellationToFirestore(item)) {
-                        synced++
-                    } else {
-                        remaining++
+                    SyncStatus.CANCELLED_PENDING_SYNC.name -> {
+                        if (pushCancellationToFirestore(item)) {
+                            synced++
+                        } else {
+                            remaining++
+                        }
                     }
                 }
             }
+            SyncSummary(synced, conflicts, remaining)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed syncing pending reservations", e)
+            SyncSummary(0, 0, 0)
         }
-        return SyncSummary(synced, conflicts, remaining)
     }
 
     suspend fun cancelReservation(booking: BookingEntity): Result<Unit> {
-        val hours = (booking.startHour until (booking.startHour + booking.durationHours)).toList()
-        val slotIds = hours.map { "${booking.courtId}_${booking.dateKey}_$it" }
-        val nowMillis = System.currentTimeMillis()
+        return try {
+            val hours = (booking.startHour until (booking.startHour + booking.durationHours)).toList()
+            val slotIds = hours.map { "${booking.courtId}_${booking.dateKey}_$it" }
+            val nowMillis = System.currentTimeMillis()
 
-        // If it was never synced to Firestore (or offline conflict), cancel locally immediately
-        if (booking.syncStatus == SyncStatus.CONFLICT.name) {
-            dao.upsertBooking(
-                booking.copy(
-                    status = "cancelled",
-                    syncStatus = SyncStatus.CANCELLED.name,
-                    updatedAtMillis = nowMillis
+            // If it was never synced to Firestore (or offline conflict), cancel locally immediately
+            if (booking.syncStatus == SyncStatus.CONFLICT.name) {
+                dao.upsertBooking(
+                    booking.copy(
+                        status = "cancelled",
+                        syncStatus = SyncStatus.CANCELLED.name,
+                        updatedAtMillis = nowMillis
+                    )
                 )
+                return Result.success(Unit)
+            }
+
+            val updatedBooking = booking.copy(
+                status = "cancelled",
+                syncStatus = SyncStatus.CANCELLED_PENDING_SYNC.name,
+                updatedAtMillis = nowMillis
             )
-            return Result.success(Unit)
-        }
+            dao.upsertBooking(updatedBooking)
+            dao.markSlotsCancelled(slotIds, isPending = true)
 
-        val updatedBooking = booking.copy(
-            status = "cancelled",
-            syncStatus = SyncStatus.CANCELLED_PENDING_SYNC.name,
-            updatedAtMillis = nowMillis
-        )
-        dao.upsertBooking(updatedBooking)
-        dao.markSlotsCancelled(slotIds, isPending = true)
-
-        if (!networkMonitor.checkCurrentConnectivity()) {
-            return Result.success(Unit)
-        }
-
-        return if (pushCancellationToFirestore(updatedBooking)) {
+            if (db != null && networkMonitor.checkCurrentConnectivity()) {
+                pushCancellationToFirestore(updatedBooking)
+            }
             Result.success(Unit)
-        } else {
-            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Error cancelling reservation ${booking.bookingId}", e)
+            Result.failure(e)
         }
     }
 
@@ -380,6 +458,7 @@ class CourtBookingRepository(
     }
 
     private suspend fun pushBookingToFirestore(booking: BookingEntity): PushOutcome {
+        val firestore = db ?: return PushOutcome.OfflineOrRetryable
         val hours = (booking.startHour until (booking.startHour + booking.durationHours)).toList()
         val slotIds = hours.map { "${booking.courtId}_${booking.dateKey}_$it" }
         val lockHash = CryptoUtils.sha256Hex("${booking.guestId}:${booking.bookingId}")
@@ -389,11 +468,12 @@ class CourtBookingRepository(
             // Check server availability for every hour first
             val existingDocs = mutableMapOf<String, DocumentSnapshot>()
             for (slotId in slotIds) {
-                val snap = db.collection("court_slots").document(slotId).get(Source.SERVER).await()
+                val snap = firestore.collection("court_slots").document(slotId).get(Source.SERVER).await()
                 if (snap.exists() && snap.getString("status") == "booked") {
                     val existingHash = snap.getString("lockHash")
                     if (existingHash != lockHash) {
-                        val conflictMsg = "Slot conflict: ${booking.courtName} at ${PickleballCatalog.formatHour(snap.getLong("hour")?.toInt() ?: booking.startHour)} was already reserved online."
+                        val conflictMsg =
+                            "Slot conflict: ${booking.courtName} at ${PickleballCatalog.formatHour(snap.getLong("hour")?.toInt() ?: booking.startHour)} was already reserved online."
                         dao.upsertBooking(
                             booking.copy(
                                 syncStatus = SyncStatus.CONFLICT.name,
@@ -408,8 +488,8 @@ class CourtBookingRepository(
                 existingDocs[slotId] = snap
             }
 
-            val batch = db.batch()
-            val bookingRef = db.collection("guests")
+            val batch = firestore.batch()
+            val bookingRef = firestore.collection("guests")
                 .document(booking.guestId)
                 .collection("bookings")
                 .document(booking.bookingId)
@@ -438,7 +518,7 @@ class CourtBookingRepository(
 
             for ((index, hour) in hours.withIndex()) {
                 val slotId = slotIds[index]
-                val slotRef = db.collection("court_slots").document(slotId)
+                val slotRef = firestore.collection("court_slots").document(slotId)
                 val existingSnap = existingDocs[slotId]
                 if (existingSnap != null && existingSnap.exists()) {
                     if (existingSnap.getString("status") == "cancelled") {
@@ -523,14 +603,15 @@ class CourtBookingRepository(
     }
 
     private suspend fun pushCancellationToFirestore(booking: BookingEntity): Boolean {
+        val firestore = db ?: return false
         val hours = (booking.startHour until (booking.startHour + booking.durationHours)).toList()
         val slotIds = hours.map { "${booking.courtId}_${booking.dateKey}_$it" }
         val cancelProof = "${booking.guestId}:${booking.bookingId}"
         val bookingPath = "guests/${booking.guestId}/bookings/${booking.bookingId}"
 
         return try {
-            val batch = db.batch()
-            val bookingRef = db.collection("guests")
+            val batch = firestore.batch()
+            val bookingRef = firestore.collection("guests")
                 .document(booking.guestId)
                 .collection("bookings")
                 .document(booking.bookingId)
@@ -547,7 +628,7 @@ class CourtBookingRepository(
             }
 
             for (slotId in slotIds) {
-                val slotRef = db.collection("court_slots").document(slotId)
+                val slotRef = firestore.collection("court_slots").document(slotId)
                 val slotSnap = slotRef.get(Source.SERVER).await()
                 if (slotSnap.exists() &&
                     slotSnap.getString("status") == "booked" &&

@@ -45,10 +45,10 @@
     <string name="label_player_count">Number of Players *</string>
     <string name="label_notes">Optional Notes (Paddles, Requests)</string>
     <string name="hint_notes">e.g. Bringing 4 players, need 2 paddles</string>
-    <string name="label_policy_checkbox">I agree that at least 50%% reservation fee applies and bookings are non-refundable.</string>
+    <string name="label_policy_checkbox">I agree that at least 50% reservation fee applies and bookings are non-refundable.</string>
     <string name="error_invalid_name">Please enter at least 2 characters for your full name.</string>
     <string name="error_invalid_phone">Please enter a valid mobile/phone number (at least 7 digits).</string>
-    <string name="error_policy_required">Please confirm the 50%% non-refundable booking policy.</string>
+    <string name="error_policy_required">Please confirm the 50% non-refundable booking policy.</string>
 
     <string name="label_total_rate">Total Court Fee</string>
     <string name="label_deposit_due">50% Reservation Fee</string>

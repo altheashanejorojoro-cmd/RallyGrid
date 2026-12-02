@@ -11,10 +11,12 @@ import com.example.data.model.PickleballCatalog
 import com.example.data.model.RateBreakdown
 import com.example.data.repository.CourtBookingRepository
 import com.example.data.repository.ReservationResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
@@ -59,7 +61,8 @@ data class BookingUiState(
     val isSubmitting: Boolean = false,
     val confirmationBanner: BookingConfirmationBanner? = null,
     val transientMessage: String? = null,
-    val isSyncingNow: Boolean = false
+    val isSyncingNow: Boolean = false,
+    val cloudSyncWarning: String? = null
 ) {
     val isPlayerInfoReady: Boolean
         get() = customerName.trim().length >= 2 &&
@@ -93,35 +96,53 @@ class BookingViewModel(
     private val confirmationBanner = MutableStateFlow<BookingConfirmationBanner?>(null)
     private val transientMessage = MutableStateFlow<String?>(null)
     private val isSyncingNow = MutableStateFlow(false)
+    private val cloudSyncWarning = MutableStateFlow(repository.cloudUnavailableReason)
 
-    private val bookedSlotsFlow = selectedDateKey.flatMapLatest { date ->
-        repository.observeBookedSlots(date)
-    }
+    private val bookedSlotsFlow = selectedDateKey
+        .flatMapLatest { date ->
+            repository.observeBookedSlots(date)
+        }
+        .catch { emit(emptyList()) }
+
+    private val myBookingsFlow = repository.observeMyBookings()
+        .catch { emit(emptyList()) }
 
     init {
         viewModelScope.launch {
-            selectedDateKey.flatMapLatest { date ->
-                repository.syncCourtSlotsRealtime(date)
-            }.collect { }
+            selectedDateKey
+                .flatMapLatest { date ->
+                    repository.syncCourtSlotsRealtime(date)
+                }
+                .catch { error ->
+                    emit(Result.failure(error))
+                }
+                .collect { }
         }
 
         viewModelScope.launch {
-            repository.syncMyBookingsRealtime().collect { }
+            repository.syncMyBookingsRealtime()
+                .catch { error ->
+                    emit(Result.failure(error))
+                }
+                .collect { }
         }
 
         // Expose saved contact as an optional quick-fill chip rather than bypassing input
         viewModelScope.launch {
-            repository.savedContact.collect { saved ->
-                if (saved.name.isNotBlank() && saved.phone.isNotBlank()) {
-                    savedContactState.value = saved
+            repository.savedContact
+                .catch { emit(SavedCustomerContact()) }
+                .collect { saved ->
+                    if (saved.name.isNotBlank() && saved.phone.isNotBlank()) {
+                        savedContactState.value = saved
+                    }
                 }
-            }
         }
 
         viewModelScope.launch {
             repository.isOnline
                 .distinctUntilChanged()
                 .filter { it }
+                .catch { /* Ignore transient connectivity flow issues */ }
                 .collect {
                     syncPendingInternal(showFeedbackIfSynced = true)
                 }
@@ -145,7 +166,8 @@ class BookingViewModel(
         val submitting: Boolean,
         val banner: BookingConfirmationBanner?,
         val message: String?,
-        val syncing: Boolean
+        val syncing: Boolean,
+        val cloudWarning: String?
     )
 
     private val playerFieldsFlow = combine(
@@ -174,7 +196,8 @@ class BookingViewModel(
         isSubmitting,
         confirmationBanner,
         transientMessage,
-        isSyncingNow
+        isSyncingNow,
+        cloudSyncWarning
     ) { values ->
         FormUiMeta(
             nameErr = values[0] as String?,
@@ -184,7 +207,8 @@ class BookingViewModel(
             submitting = values[4] as Boolean,
             banner = values[5] as BookingConfirmationBanner?,
             message = values[6] as String?,
-            syncing = values[7] as Boolean
+            syncing = values[7] as Boolean,
+            cloudWarning = values[8] as String?
         )
     }
 
@@ -193,7 +217,7 @@ class BookingViewModel(
         selectedCourtId,
         bookedSlotsFlow,
         selection,
-        repository.observeMyBookings(),
+        myBookingsFlow,
         repository.isOnline,
         playerFieldsFlow,
         formUiMetaFlow
@@ -235,7 +259,7 @@ class BookingViewModel(
             rateBreakdown = breakdown,
             myBookings = bookings,
             pendingSyncCount = pendingCount,
-            isOnline = online,
+            isOnline = online && meta.cloudWarning == null,
             customerName = fields.name,
             customerPhone = fields.phone,
             playerCount = fields.players,
@@ -249,12 +273,17 @@ class BookingViewModel(
             isSubmitting = meta.submitting,
             confirmationBanner = meta.banner,
             transientMessage = meta.message,
-            isSyncingNow = meta.syncing
+            isSyncingNow = meta.syncing,
+            cloudSyncWarning = meta.cloudWarning
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000L),
-        initialValue = BookingUiState(days = days)
+        initialValue = BookingUiState(
+            days = days,
+            isOnline = repository.isCloudAvailable,
+            cloudSyncWarning = repository.cloudUnavailableReason
+        )
     )
 
     fun selectDate(dateKey: String) {
@@ -436,17 +465,24 @@ class BookingViewModel(
 
         viewModelScope.launch {
             isSubmitting.value = true
-            val result = repository.createReservation(
-                courtId = currentSel.courtId,
-                dateKey = currentSel.dateKey,
-                startHour = currentSel.startHour,
-                durationHours = currentSel.durationHours,
-                customerName = cleanName,
-                customerPhone = cleanPhone,
-                playerCount = playerCount.value,
-                notes = customerNotes.value
-            )
-            isSubmitting.value = false
+            val result = try {
+                repository.createReservation(
+                    courtId = currentSel.courtId,
+                    dateKey = currentSel.dateKey,
+                    startHour = currentSel.startHour,
+                    durationHours = currentSel.durationHours,
+                    customerName = cleanName,
+                    customerPhone = cleanPhone,
+                    playerCount = playerCount.value,
+                    notes = customerNotes.value
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                ReservationResult.ValidationError("Could not complete booking right now. Please try again.")
+            } finally {
+                isSubmitting.value = false
+            }
 
             when (result) {
                 is ReservationResult.SyncedOnline -> {
@@ -481,8 +517,18 @@ class BookingViewModel(
 
     fun cancelBooking(booking: BookingEntity) {
         viewModelScope.launch {
-            repository.cancelReservation(booking)
-            transientMessage.value = "Released ${booking.courtName} (${booking.bookingCode})."
+            val result = try {
+                repository.cancelReservation(booking)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            transientMessage.value = if (result.isSuccess) {
+                "Released ${booking.courtName} (${booking.bookingCode})."
+            } else {
+                "Unable to release slot right now. Please try again."
+            }
         }
     }
 
@@ -495,8 +541,15 @@ class BookingViewModel(
     private suspend fun syncPendingInternal(showFeedbackIfSynced: Boolean) {
         if (isSyncingNow.value) return
         isSyncingNow.value = true
-        val summary = repository.syncPendingReservations()
-        isSyncingNow.value = false
+        val summary = try {
+            repository.syncPendingReservations()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        } finally {
+            isSyncingNow.value = false
+        } ?: return
 
         if (showFeedbackIfSynced && (summary.syncedCount > 0 || summary.conflictCount > 0)) {
             transientMessage.value = when {
